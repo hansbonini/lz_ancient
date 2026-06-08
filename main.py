@@ -48,6 +48,7 @@ def compress(offset, rom_path, decompressed_data_path, codec=None):
     print('[INFO] Compressed Size: {:08x}'.format(data_len))
     rom.seek(offset, 0)
     rom.write(data)
+    print('[INFO] write end at : {:08x}'.format(rom.tell()))
     rom.close()
     input.close()
     print('[INFO] Finished!')

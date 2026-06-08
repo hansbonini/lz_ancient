@@ -28,57 +28,65 @@ class LZANCIENT(LZSS):
     def decompress(self, offset=0):
         self._output = bytearray()
         self.DATA.ENDIAN = ">"
+        print('input offset is 0x%08x'%offset)
         self.DATA.set_offset(offset+2)
+        offset2 = self.DATA.get_offset()
+        print('input DATA offset is 0x%08x'%(self.DATA.get_offset()))
         if self.DATA.read_8() == 0x0:
             pass
         else:
             self.DATA.set_offset(offset)
-            low, high = self.DATA.read_8(), self.DATA.read_8()
+            # low, high = self.DATA.read_8(), self.DATA.read_8()
             # to little endian
-            compressed_size = ((high << 8) | low)
-            while (self.DATA.CURSOR < offset+compressed_size):
+            # compressed_size = ((high << 8) | low)
+            decompressed_size = 0x400
+            # decompressed_size = 0x2C0
+            while (len(self._output) < decompressed_size):
                 ctrl = self.DATA.read_8()
                 if not self.bitclear(ctrl, 7) == ctrl:
                     # LZ From buffer
                     ctrl = self.bitclear(ctrl, 7)
-                    repeats = self.rotate_bits_left((ctrl & 0x60), 3) + 4
+                    repeats = ((ctrl >> 2) & 0x1F) + 2
                     _readed = self.DATA.read_8()
-                    position = ((ctrl & 0x1F) << 8) | _readed
+                    position = (((ctrl & 0x3) << 8) | _readed) + 1
+                    print('control is 0x%02x, readed is 0x%02x, output len is %d and position is %d'%(ctrl, _readed, len(self._output),position))
                     for i in range(repeats):
                         self._output.append(
                             self._output[len(self._output)-position])
+                        print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
 
-                    ctrl = self.DATA.read_8()
-                    while True:
-                        if (ctrl & 0xE0) == 0x60:
-                            repeats = (ctrl & 0x1F)
-                            for i in range(repeats):
-                                self._output.append(
-                                    self._output[len(self._output)-position])
-                        else:
-                            self.DATA.CURSOR -= 1
-                            break
-                        ctrl = self.DATA.read_8()
-                elif not self.bitclear(ctrl, 6) == ctrl:
-                    # RLE
-                    ctrl = self.bitclear(ctrl, 6)
-                    if self.bitclear(ctrl, 4) == ctrl:
-                        repeats = ctrl + 4
+                elif not self.bitclear(ctrl, 5) == ctrl:
+                    if not self.bitclear(ctrl, 6) == ctrl:
+                        repeats = (ctrl & 0x1F) + 2
+                        _readed = self.DATA.read_8()
+                        for i in range(repeats):
+                            self._output.append(_readed)
+                            print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
+                            _next_readed = self.DATA.read_8()
+                            self._output.append(_next_readed)
+                            print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
                     else:
-                        ctrl = self.bitclear(ctrl, 4)
-                        repeats = ((ctrl << 8) | self.DATA.read_8()) + 4
-                    _readed = self.DATA.read_8()
+                        repeats = (ctrl & 0x1F) + 2
+                        _readed = self.DATA.read_8()
+                        for i in range(repeats):
+                            self._output.append(_readed)
+                            print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
+                elif not self.bitclear(ctrl, 6) == ctrl:
+                    repeats = (ctrl & 0x1F) + 2
+                    _readed_high = self.DATA.read_8()
+                    _readed_low = self.DATA.read_8()
                     for i in range(repeats):
-                        self._output.append(_readed)
+                        self._output.append(_readed_high)
+                        print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
+                        self._output.append(_readed_low)
+                        print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
                 else:
                     # RAW
-                    if self.bitclear(ctrl, 5) == ctrl:
-                        length = ctrl
-                    else:
-                        ctrl = self.DATA.read_8()
-                        length = ctrl
+                    length = (ctrl & 0x1F) + 1
                     for i in range(length):
                         self._output.append(self.DATA.read_8())
+                        print('Byte[%d]: 0x%02x'%(len(self._output)-1,self._output[len(self._output)-1]))
+        print('input DATA offset is 0x%08x'%(self.DATA.get_offset()))
         return self._output
 
     def compress(self):
@@ -86,86 +94,123 @@ class LZANCIENT(LZSS):
         self._window = RingBuffer(0x2000, 0x00, 0x00)
         self._input = bytearray(self.DATA.read())
         self._output = bytearray()
-        self._output.append(0x0)
-        self._output.append(0x0)
+        #self._output.append(0x0)
+        #self._output.append(0x0)
         self._encoded = 0
         self.LOOKAHEAD = 0b1111
         while self._encoded < self.DATA.SIZE:
+            print('self._encoded is %d, DATA.SIZE is %d'%(self._encoded, self.DATA.SIZE))
             # Search for RLE match
             rle_match = self.find_best_rle_match()
+            # Search for RLE word match
+            rle_match_word = self.find_word_best_rle_match()
+            # Search for RLE interleave match
+            rle_match_interleave = self.find_interleave_best_rle_match()
             # Search for LZ matches
             lz_match = self.find_best_lz_match()
-            # RAW
-            if (rle_match < 4) and (lz_match[0] < 4):
-                _readed = self.DATA.read_8()
-                self._window.append(_readed)
-                if self._window.CURSOR > 0x1FFF:
-                    self.flush_window()
-                self._encoded += 1
-            # RLE
-            elif rle_match >= lz_match[0]:
-                if self._window.CURSOR > 0:
-                    self.flush_window()
-                for i in range(rle_match):
-                    _readed = self.DATA.read_8()
-                self._encoded += rle_match
-                rle_match -= 4
-                if rle_match > 0xF:
-                    self._output.append(0x40 | 0x10 | ((rle_match >> 8) & 0xF))
-                    self._output.append(rle_match & 0xFF)
-                else:
-                    self._output.append(0x40 | (rle_match & 0xF))
-                self._output.append(_readed)
+            print('rle_match is %d, rle_match_word is %d, rle_match_interleave is %d, lz_match[0] is %d'%(rle_match, rle_match_word, rle_match_interleave, lz_match[0]))
             # LZ
-            else:
+            if (lz_match[0] >= 2) and ((lz_match[0] >= rle_match_interleave) or (rle_match_interleave >= 6)) and (lz_match[0] >= rle_match) and (lz_match[0] > rle_match_word):
                 if self._window.CURSOR > 0:
                     self.flush_window()
                 self.DATA.CURSOR += lz_match[0]
                 self._encoded += lz_match[0]
                 lz_length, lz_offset = lz_match
-                lz_length -= 4
-                length = 3 if lz_length > 3 else lz_length
-                self._output.append(0x80 | (length << 5) |
-                                    ((lz_offset >> 8) & 0x1F))
+                lz_length -= 2
+                lz_offset -= 1
+                self._output.append(0x80 | ((lz_length & 0x1F) << 2) |
+                                    ((lz_offset >> 8) & 0x3))
                 self._output.append(lz_offset & 0xFF)
-                lz_length -= length
-                while lz_length > 0:
-                    length = 0x1F if lz_length > 0x1F else lz_length
-                    self._output.append(0x60 | length)
-                    lz_length -= length
+            # RLE
+            elif (rle_match >= 2) and (rle_match >= (rle_match_word * 2) and (rle_match >= rle_match_interleave)):
+                if self._window.CURSOR > 0:
+                    self.flush_window()
+                for i in range(rle_match):
+                    _readed = self.DATA.read_8()
+                self._encoded += rle_match
+                rle_match -= 2
+                self._output.append(0x20 | (rle_match & 0x1F))
+                self._output.append(_readed)
+            elif rle_match_interleave >= 2 and (rle_match_interleave > rle_match_word):
+                if self._window.CURSOR > 0:
+                    self.flush_window()
+                self._output.append(0x60 | ((rle_match_interleave - 2) & 0x1F))
+ 
+                for i in range(rle_match_interleave):
+                    _readed = self.DATA.read_8()
+                    if i == 0:
+                        self._output.append(_readed)
+                    _readed_repeat = self.DATA.read_8()
+                    self._output.append(_readed_repeat)
+                self._encoded += rle_match_interleave*2
+            elif rle_match_word >= 2:
+                if self._window.CURSOR > 0:
+                    self.flush_window()
+                for i in range(rle_match_word):
+                    _readed_high = self.DATA.read_8()
+                    _readed_low = self.DATA.read_8()
+                self._output.append(0x40 | ((rle_match_word - 2) & 0x1F))
+                self._output.append(_readed_high)
+                self._output.append(_readed_low)
+                self._encoded += rle_match_word*2
+            # RAW
+            else:
+                _readed = self.DATA.read_8()
+                self._window.append(_readed)
+                if self._window.CURSOR > 0x1FFF:
+                    self.flush_window()
+                self._encoded += 1
         if self._window.CURSOR > 0:
             self.flush_window()
-        self._output[0] = len(self._output) & 0xFF
-        self._output[1] = len(self._output) >> 8
-        self._output.append(0x0)
+        #self._output[0] = len(self._output) & 0xFF
+        #self._output[1] = len(self._output) >> 8
+        #self._output.append(0x0)
         return self._output
 
     def find_best_rle_match(self):
         best_match = 0
-        for i in range(min(0xFFF+4, self.DATA.SIZE-self._encoded)):
-            best_match = i
+        for i in range(min(34, self.DATA.SIZE-self._encoded)):
             if self._input[self._encoded] != self._input[self._encoded+i]:
                 break
+            best_match = i+1
+        return best_match
+
+    def find_word_best_rle_match(self):
+        best_match = 0
+        for i in range(min(34, ((self.DATA.SIZE-self._encoded) >> 1))):
+            if (self._input[self._encoded] != self._input[self._encoded+(i*2)]) or (self._input[self._encoded+1] != self._input[self._encoded+1+(i*2)]):
+                break
+            best_match = i+1
+        return best_match
+
+    def find_interleave_best_rle_match(self):
+        best_match = 0
+        for i in range(min(34, ((self.DATA.SIZE-self._encoded) >> 1))):
+            if (self._input[self._encoded] != self._input[self._encoded+(i*2)]):
+                break
+            best_match = i+1
         return best_match
 
     def find_best_lz_match(self):
         best_match_length = 0
         best_match_offset = 0
-        for i in range(1, min(0x1FFF, self._encoded)):
-            for length in range(self.DATA.SIZE-self._encoded):
+
+        if (self._encoded < 1):
+            return (best_match_length, best_match_offset)
+
+        for i in range(1, min(0x400, (self._encoded+1))):
+            for length in range(min(self.DATA.SIZE-self._encoded, 34)):
                 if self._input[self._encoded + length] != self._input[self._encoded - i + length]:
                     break
+                if length == i:
+                    break
                 if (length+1) >= best_match_length:
-                    best_match_length = length + 1
+                    best_match_length = length+1
                     best_match_offset = i
         return (best_match_length, best_match_offset)
 
     def flush_window(self):
-        if self._window.CURSOR > 0x1F:
-            self._output.append(0x20 | ((self._window.CURSOR >> 8) & 0x1F))
-            self._output.append(self._window.CURSOR & 0xFF)
-        else:
-            self._output.append(self._window.CURSOR)
+        self._output.append(((self._window.CURSOR - 1) & 0x1F))
         for i in range(0, self._window.CURSOR):
             self._output.append(self._window._buffer[i])
         self._window.byte_fill(self._window.BYTE_FILL)
